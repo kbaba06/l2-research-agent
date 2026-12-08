@@ -151,6 +151,17 @@ def _turn(messages: list) -> tuple[int, str]:
     return 0, ""
 
 
+async def _ainvoke_retrying(runnable, messages: list, attempts: int = 3) -> AIMessage:
+    """gpt-oss on Groq sometimes garbles a tool name (e.g. 'search_filings<|channel|>commentary')
+    and Groq rejects it with 400 tool_use_failed; the same request usually works on a retry."""
+    for attempt in range(attempts):
+        try:
+            return await runnable.ainvoke(messages)
+        except Exception as e:
+            if "tool_use_failed" not in str(e) or attempt == attempts - 1:
+                raise
+
+
 def _usage(msg: AIMessage) -> tuple[int, int]:
     u = msg.usage_metadata or {}
     return u.get("input_tokens", 0), u.get("output_tokens", 0)
@@ -179,7 +190,7 @@ def build_graph(model, tools: list[BaseTool]):
     async def agent(state: State) -> dict:
         t0 = time.perf_counter()
         system = SystemMessage(SYSTEM_PROMPT.format(today=date.today().isoformat()))
-        msg = await with_tools.ainvoke([system, *state["messages"]])
+        msg = await _ainvoke_retrying(with_tools, [system, *state["messages"]])
         upd = llm_update(state, "agent", msg, t0,
                          tool=",".join(c["name"] for c in msg.tool_calls) or None)
         return {**upd, "messages": [msg], "steps": state["steps"] + 1}
